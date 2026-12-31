@@ -21,3 +21,8 @@ keyed_groups:
 
 compose:
   ansible_user: "'root'"
+  ansible_host: >-
+    proxmox_lxc_interfaces | default([])
+    | rejectattr('name', 'match', '^(lo|docker|br-|veth)')
+    | selectattr('inet', 'defined') | map(attribute='inet')
+    | map('split', '/') | map('first') | first | default(proxmox_name)
