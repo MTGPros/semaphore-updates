@@ -1,0 +1,150 @@
+---
+# Install Grafana Alloy and the pending-updates check on Debian/Ubuntu systems.
+#
+# Variables:
+#   monitoring_host            address of the monitoring container (required)
+#   monitoring_agent_password  printed by setup.sh (required, keep it secret)
+#   target                     group to install on      default: env_dev
+#   traefik_access_log         access log path, only for a host where Traefik
+#                              writes it to a file (set in host_vars)
+
+- name: Install the monitoring agent
+  hosts: "{{ target | default('env_dev') }}"
+  serial: "{{ batch | default('25%') }}"
+  gather_facts: true
+  vars:
+    env_label: >-
+      {{ group_names | select('match', '^env_') | map('regex_replace', '^env_', '')
+      | first | default('proxmox' if 'proxmox_nodes' in group_names else 'none') }}
+
+  tasks:
+    - name: Check the required variables
+      ansible.builtin.assert:
+        that:
+          - monitoring_host is defined
+          - monitoring_agent_password is defined
+        fail_msg: Set monitoring_host and monitoring_agent_password in the Semaphore variable group
+        quiet: true
+
+    - name: Skip systems that aren't Debian or Ubuntu
+      ansible.builtin.meta: end_host
+      when: ansible_facts['os_family'] != 'Debian'
+
+    # --- Pending-updates check ---
+    - name: Create the metrics directory
+      ansible.builtin.file:
+        path: /var/lib/update-metrics
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the update check
+      ansible.builtin.copy:
+        src: files/update-metrics.sh
+        dest: /usr/local/sbin/update-metrics
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the update check service and timer
+      ansible.builtin.copy:
+        src: "files/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - update-metrics.service
+        - update-metrics.timer
+
+    - name: Start the update check
+      ansible.builtin.systemd_service:
+        name: "{{ item.name }}"
+        state: started
+        enabled: "{{ item.enabled }}"
+        daemon_reload: true
+      changed_when: false
+      loop:
+        - {name: update-metrics.timer, enabled: true}
+        - {name: update-metrics.service, enabled: false}
+      loop_control:
+        label: "{{ item.name }}"
+
+    # --- Grafana Alloy ---
+    - name: Install prerequisites
+      ansible.builtin.apt:
+        name: [ca-certificates, acl]
+        update_cache: true
+        lock_timeout: 300
+
+    - name: Create the keyring directory
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Add the Grafana signing key
+      ansible.builtin.get_url:
+        url: https://apt.grafana.com/gpg.key
+        dest: /etc/apt/keyrings/grafana.asc
+        mode: "0644"
+
+    - name: Add the Grafana repository
+      ansible.builtin.copy:
+        content: "deb [signed-by=/etc/apt/keyrings/grafana.asc] https://apt.grafana.com stable main\n"
+        dest: /etc/apt/sources.list.d/grafana.list
+        mode: "0644"
+
+    - name: Install Alloy
+      ansible.builtin.apt:
+        name: alloy
+        update_cache: true
+        lock_timeout: 300
+
+    - name: Check for Docker
+      ansible.builtin.stat:
+        path: /var/run/docker.sock
+      register: docker_socket
+
+    # Docker group access is equivalent to root, so it's only given where needed.
+    - name: Let Alloy read the logs
+      ansible.builtin.user:
+        name: alloy
+        groups: "{{ ['adm', 'systemd-journal'] + (['docker'] if docker_socket.stat.exists else []) }}"
+        append: true
+      notify: Restart Alloy
+
+    - name: Let Alloy read the Traefik access log
+      ansible.builtin.command:
+        argv: [setfacl, -m, "u:alloy:rX,d:u:alloy:rX", "{{ traefik_access_log | dirname }}"]
+      changed_when: false
+      when: traefik_access_log is defined
+
+    - name: Let Alloy read the current Traefik access log file
+      ansible.builtin.command:
+        argv: [setfacl, -m, "u:alloy:r", "{{ traefik_access_log }}"]
+      changed_when: false
+      when: traefik_access_log is defined
+
+    - name: Configure Alloy
+      ansible.builtin.template:
+        src: templates/config.alloy.j2
+        dest: /etc/alloy/config.alloy
+        owner: root
+        group: alloy
+        mode: "0640"
+      diff: false   # contains the password
+      notify: Restart Alloy
+
+    - name: Start Alloy
+      ansible.builtin.systemd_service:
+        name: alloy
+        state: started
+        enabled: true
+
+  handlers:
+    - name: Restart Alloy
+      ansible.builtin.systemd_service:
+        name: alloy
+        state: restarted

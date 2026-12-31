@@ -16,9 +16,15 @@
     - name: Update Debian and Ubuntu containers
       when: ansible_facts['os_family'] == 'Debian'
       block:
-        - name: Upgrade packages
+        - name: Refresh package lists
           ansible.builtin.apt:
             update_cache: true
+            lock_timeout: 300
+          check_mode: false      # also refresh in a dry run, so its results are accurate
+          changed_when: false
+
+        - name: Upgrade packages
+          ansible.builtin.apt:
             upgrade: safe        # never removes installed packages
             lock_timeout: 300    # wait if another apt job is running
           environment:
@@ -41,12 +47,36 @@
             - reboot_required.stat.exists
             - allow_reboot | default(false) | bool
 
+        # Clears the "updates pending" alert without waiting for the next check.
+        - name: Look for the update metrics collector
+          ansible.builtin.stat:
+            path: /etc/systemd/system/update-metrics.service
+          register: update_metrics
+
+        - name: Refresh the update metrics
+          ansible.builtin.systemd_service:
+            name: update-metrics.service
+            state: started
+          changed_when: false
+          failed_when: false
+          when: update_metrics.stat.exists
+
+        - name: Show dry-run result
+          ansible.builtin.debug:
+            msg: "{{ {'would_update': pending} if pending else 'Already up to date' }}"
+          vars:
+            pending: >-
+              {{ upgrade_result.stdout_lines | default([]) | select('match', '^Inst ')
+              | map('regex_replace', '^Inst ', '') | list }}
+          when: ansible_check_mode
+
         - name: Show result
           ansible.builtin.debug:
             msg: >-
               {{ 'Updated' if upgrade_result is changed else 'Already up to date' }}{{
               ', reboot still needed' if reboot_required.stat.exists
               and not (allow_reboot | default(false) | bool) else '' }}
+          when: not ansible_check_mode
 
     - name: Report skipped containers
       ansible.builtin.debug:
