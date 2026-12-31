@@ -1,6 +1,6 @@
 # Rename to match the Traefik container's name in Proxmox, for example traefik.yml
 agent_metrics:
-  - {job: traefik, address: "127.0.0.1:8082"}
+  - {job: traefik, address: "127.0.0.1:8081"}
   - {job: crowdsec, address: "127.0.0.1:6060"}
 
 agent_log_files:
