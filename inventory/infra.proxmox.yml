@@ -1,0 +1,23 @@
+plugin: community.proxmox.proxmox
+validate_certs: true   # needs a cert the Semaphore host trusts
+want_facts: true       # required for tag groups
+exclude_nodes: true
+
+filters:
+  - proxmox_vmtype == "lxc"
+  - proxmox_status == "running"
+  - "'managed-by-terraform' in (proxmox_tags_parsed | default([])) or 'ansible' in (proxmox_tags_parsed | default([]))"
+
+keyed_groups:
+  # env-dev -> env_dev
+  - key: proxmox_tags_parsed | default([]) | select('match', '^env-') | list
+    prefix: ""
+    separator: ""
+
+  # my-app -> repo_my_app
+  - key: proxmox_tags_parsed | default([]) | reject('match', '^(env-|managed-by-terraform$|ansible$)') | list
+    prefix: repo
+    separator: "_"
+
+compose:
+  ansible_user: "'root'"
