@@ -5,8 +5,10 @@
 #   monitoring_host            address of the monitoring container (required)
 #   monitoring_agent_password  printed by setup.sh (required, keep it secret)
 #   target                     group to install on      default: env_dev
-#   traefik_access_log         access log path, only for a host where Traefik
-#                              writes it to a file (set in host_vars)
+#
+# Optional, set per host in inventory/host_vars/<name>.yml:
+#   agent_metrics    extra metrics to collect:  [{job: traefik, address: "127.0.0.1:8082"}]
+#   agent_log_files  extra log files to collect: [{job: traefik, path: /path/access.log}]
 
 - name: Install the monitoring agent
   hosts: "{{ target | default('env_dev') }}"
@@ -16,6 +18,9 @@
     env_label: >-
       {{ group_names | select('match', '^env_') | map('regex_replace', '^env_', '')
       | first | default('proxmox' if 'proxmox_nodes' in group_names else 'none') }}
+    log_files: >-
+      {{ agent_log_files | default([])
+      + ([{'job': 'traefik', 'path': traefik_access_log}] if traefik_access_log is defined else []) }}
 
   tasks:
     - name: Check the required variables
@@ -115,17 +120,31 @@
         append: true
       notify: Restart Alloy
 
-    - name: Let Alloy read the Traefik access log
-      ansible.builtin.command:
-        argv: [setfacl, -m, "u:alloy:rX,d:u:alloy:rX", "{{ traefik_access_log | dirname }}"]
-      changed_when: false
-      when: traefik_access_log is defined
+    - name: Check that the extra log files exist
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      register: log_file_stat
+      failed_when: not log_file_stat.stat.exists
+      loop: "{{ log_files }}"
 
-    - name: Let Alloy read the current Traefik access log file
+    - name: Let Alloy read the folders of the extra log files
       ansible.builtin.command:
-        argv: [setfacl, -m, "u:alloy:r", "{{ traefik_access_log }}"]
+        argv: [setfacl, -m, "u:alloy:rX,d:u:alloy:rX", "{{ item.path | dirname }}"]
       changed_when: false
-      when: traefik_access_log is defined
+      loop: "{{ log_files }}"
+
+    - name: Let Alloy read the extra log files
+      ansible.builtin.command:
+        argv: [setfacl, -m, "u:alloy:r", "{{ item.path }}"]
+      changed_when: false
+      loop: "{{ log_files }}"
+
+    # Fails here with a clear error if a parent folder is private, such as /root.
+    - name: Test that Alloy can read the extra log files
+      ansible.builtin.command:
+        argv: [runuser, -u, alloy, --, head, -c1, "{{ item.path }}"]
+      changed_when: false
+      loop: "{{ log_files }}"
 
     - name: Configure Alloy
       ansible.builtin.template:

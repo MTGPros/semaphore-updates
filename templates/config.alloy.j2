@@ -32,6 +32,19 @@ prometheus.scrape "host" {
   forward_to      = [prometheus.remote_write.monitoring.receiver]
 }
 
+{% for item in agent_metrics | default([]) %}
+prometheus.scrape "extra_{{ loop.index }}" {
+  targets = [{
+    "__address__" = {{ item.address | to_json }},
+    "job"         = {{ item.job | to_json }},
+    "instance"    = "{{ inventory_hostname }}",
+    "env"         = "{{ env_label }}",
+  }]
+  scrape_interval = "60s"
+  forward_to      = [prometheus.remote_write.monitoring.receiver]
+}
+
+{% endfor %}
 prometheus.remote_write "monitoring" {
   endpoint {
     url = "http://{{ monitoring_host }}:9090/api/v1/write"
@@ -91,18 +104,18 @@ loki.source.docker "apps" {
   forward_to = [loki.write.monitoring.receiver]
 }
 {% endif %}
-{% if traefik_access_log is defined %}
+{% for item in log_files %}
 
-// ----- Traefik access log -----
-local.file_match "traefik" {
-  path_targets = [{"__path__" = {{ traefik_access_log | to_json }}, "job" = "traefik"}]
+// ----- Log file: {{ item.job }} -----
+local.file_match "file_{{ loop.index }}" {
+  path_targets = [{"__path__" = {{ item.path | to_json }}, "job" = {{ item.job | to_json }}}]
 }
 
-loki.source.file "traefik" {
-  targets    = local.file_match.traefik.targets
+loki.source.file "file_{{ loop.index }}" {
+  targets    = local.file_match.file_{{ loop.index }}.targets
   forward_to = [loki.write.monitoring.receiver]
 }
-{% endif %}
+{% endfor %}
 
 loki.write "monitoring" {
   endpoint {
