@@ -1,0 +1,121 @@
+// Managed by Ansible (deploy-monitoring-agent.yml). Local changes are overwritten.
+
+// ----- Metrics -----
+prometheus.exporter.unix "host" {
+  set_collectors = ["cpu", "filesystem", "loadavg", "meminfo", "netdev", "textfile", "uname"]
+
+  textfile {
+    directory = "/var/lib/update-metrics"
+  }
+}
+
+discovery.relabel "host" {
+  targets = prometheus.exporter.unix.host.targets
+
+  rule {
+    target_label = "job"
+    replacement  = "node"
+  }
+  rule {
+    target_label = "instance"
+    replacement  = "{{ inventory_hostname }}"
+  }
+  rule {
+    target_label = "env"
+    replacement  = "{{ env_label }}"
+  }
+}
+
+prometheus.scrape "host" {
+  targets         = discovery.relabel.host.output
+  scrape_interval = "60s"
+  forward_to      = [prometheus.remote_write.monitoring.receiver]
+}
+
+prometheus.remote_write "monitoring" {
+  endpoint {
+    url = "http://{{ monitoring_host }}:9090/api/v1/write"
+
+    basic_auth {
+      username = "agent"
+      password = {{ monitoring_agent_password | to_json }}
+    }
+  }
+}
+
+// ----- System logs -----
+loki.relabel "journal" {
+  forward_to = []
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    target_label  = "level"
+  }
+}
+
+loki.source.journal "system" {
+  relabel_rules = loki.relabel.journal.rules
+  max_age       = "12h"
+  labels        = {job = "journal"}
+  forward_to    = [loki.write.monitoring.receiver]
+}
+{% if docker_socket.stat.exists %}
+
+// ----- Docker app logs -----
+discovery.docker "apps" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "apps" {
+  targets = discovery.docker.apps.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "apps" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.apps.output
+  labels     = {job = "docker"}
+  forward_to = [loki.write.monitoring.receiver]
+}
+{% endif %}
+{% if traefik_access_log is defined %}
+
+// ----- Traefik access log -----
+local.file_match "traefik" {
+  path_targets = [{"__path__" = {{ traefik_access_log | to_json }}, "job" = "traefik"}]
+}
+
+loki.source.file "traefik" {
+  targets    = local.file_match.traefik.targets
+  forward_to = [loki.write.monitoring.receiver]
+}
+{% endif %}
+
+loki.write "monitoring" {
+  endpoint {
+    url = "http://{{ monitoring_host }}:3100/loki/api/v1/push"
+
+    basic_auth {
+      username = "agent"
+      password = {{ monitoring_agent_password | to_json }}
+    }
+  }
+
+  external_labels = {
+    instance = "{{ inventory_hostname }}",
+    env      = "{{ env_label }}",
+  }
+}

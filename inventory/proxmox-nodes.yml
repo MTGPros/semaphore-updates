@@ -1,0 +1,7 @@
+# The Proxmox hosts. The names must match the node names shown in Proxmox.
+proxmox_nodes:
+  vars:
+    ansible_user: root
+  hosts:
+    pve1:
+      ansible_host: 10.0.10.2
